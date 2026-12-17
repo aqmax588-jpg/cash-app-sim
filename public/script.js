@@ -230,14 +230,26 @@ Cash App Simulator｜修复搜索卡死、输入不查真实接口
   function setKbHeight(h) {
     document.documentElement.style.setProperty('--kb-h', h + 'px');
   }
-  function buildKb() {
-    var kb = $('softKb');
-    var rows = [
+  // ===== 键盘布局：abc 字母层 / num 数字符号层，左下角一键来回切 =====
+  var KB_LAYER = 'abc';
+  var KB_LAYOUTS = {
+    abc: [
       ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
       ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
       ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
-      ['del', 'space', 'ok']
-    ];
+      ['123', 'del', 'space', 'ok']
+    ],
+    num: [
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+      ['_', '-', '.', '#', '+', '&', '@', '/', '(', ')'],
+      ['"', "'", ':', ';', '!', '?', '%', '='],
+      ['ABC', 'del', 'space', 'ok']
+    ]
+  };
+  function buildKb() {
+    var kb = $('softKb');
+    var rows = KB_LAYOUTS[KB_LAYER] || KB_LAYOUTS.abc;
+    kb.classList.toggle('kb-layer-num', KB_LAYER === 'num');
     kb.innerHTML = '';
     rows.forEach(function (row) {
       var r = document.createElement('div');
@@ -249,6 +261,8 @@ Cash App Simulator｜修复搜索卡死、输入不查真实接口
         if (k === 'ok') b.className += ' kb-ok';
         if (k === 'del') b.className += ' kb-del';
         if (k === 'space') b.className += ' kb-space';
+        if (k === '123' || k === 'ABC') b.className += ' kb-mode';
+        if (KB_LAYER === 'num' && k !== 'ok' && k !== 'del' && k !== 'space' && k !== 'ABC') b.className += ' kb-sym';
         b.textContent = k === 'del' ? '⌫' : (k === 'ok' ? '✓' : (k === 'space' ? 'space' : k));
         b.addEventListener('click', function (e) {
           e.preventDefault();
@@ -300,7 +314,9 @@ Cash App Simulator｜修复搜索卡死、输入不查真实接口
     searchWatchTimer = null;
   }
   function onKbKey(k) {
-    if (k === 'ok') { closeKb(); return; }
+    if (k === 'ok') { flushSearch(); closeKb(); return; }   // ✓ 等于回车：立刻出结果
+    if (k === '123') { KB_LAYER = 'num'; buildKb(); return; }
+    if (k === 'ABC') { KB_LAYER = 'abc'; buildKb(); return; }
     if (kbTarget === 'search') {
       if (k === 'del') searchStr = searchStr.slice(0, -1);
       else searchStr += (k === 'space' ? ' ' : k);
@@ -326,9 +342,18 @@ Cash App Simulator｜修复搜索卡死、输入不查真实接口
     b.disabled = !on;
     b.classList.toggle('active', on);
   }
+  var SEARCH_DEBOUNCE = 800;   // 停顿 0.8 秒才查，打字再快也不会半截就发请求
   function scheduleSearch() {
     if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(renderResults, 300);
+    searchTimer = setTimeout(function () {
+      searchTimer = null;
+      renderResults();
+    }, SEARCH_DEBOUNCE);
+  }
+  // 立即查（不等防抖）：按 ✓ / 回车时用
+  function flushSearch() {
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    if (kbTarget === 'search') renderResults();
   }
   function clearResults() {
     $('resultsList').innerHTML = '';
@@ -573,6 +598,9 @@ Cash App Simulator｜修复搜索卡死、输入不查真实接口
     el.addEventListener('focus', function () { el.blur(); });
     el.addEventListener('input', function () {
       if (kind === 'search') syncSearchInput();
+    });
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); if (kind === 'search') flushSearch(); }
     });
   }
   function bind() {
