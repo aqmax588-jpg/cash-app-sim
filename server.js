@@ -25,7 +25,7 @@ const ADMIN = { username: 'admin', password: 'myxui888999.' };
    2) 或者直接改下面这行默认值，再推 GitHub
    ============================================================ */
 const AVATAR_API_BASE = (process.env.AVATAR_API_BASE || 'https://offset-nominations-reductions-length.trycloudflare.com').replace(/\/+$/, '');
-const AVATAR_API_TIMEOUT = Number(process.env.AVATAR_API_TIMEOUT || 3200);
+const AVATAR_API_TIMEOUT = Number(process.env.AVATAR_API_TIMEOUT || 6000);
 /* 成功资料缓存 12 小时：同一个 ID 第二次起后端直接秒回，不再打上游，头像不再慢慢转圈 */
 const PROFILE_CACHE_TTL = 12 * 60 * 60 * 1000;
 /* 查无此人 / 上游失败短缓存 2 分钟：避免同一个不存在 ID 反复打上游，防风控 */
@@ -33,6 +33,22 @@ const FAIL_CACHE_TTL = 2 * 60 * 1000;
 const profileCache = new Map();
 /* 同一个 cashtag 正在请求时复用同一个 Promise，绝不重复打上游 */
 const profileInflight = new Map();
+/* 太短的输入不打上游（打字过程中的 c / ca / cas 这种前缀，查了也必然不存在） */
+const MIN_TAG_LEN = Number(process.env.MIN_TAG_LEN || 2);
+/* 上游并发闸门：最多同时 6 个请求，多的排队，避免打字风暴把 cash.app 打到风控 */
+const UP_MAX = 6;
+let upActive = 0;
+const upQueue = [];
+function withUpstreamSlot(fn) {
+  return new Promise(function (resolve, reject) {
+    const run = function () {
+      upActive++;
+      fn().then(function (v) { upActive--; const n = upQueue.shift(); if (n) n(); resolve(v); },
+                function (e) { upActive--; const n = upQueue.shift(); if (n) n(); reject(e); });
+    };
+    if (upActive < UP_MAX) run(); else upQueue.push(run);
+  });
+}
 
 /* ===================== Mongoose Schema 模型定义 ===================== */
 // 用户模型
@@ -136,7 +152,7 @@ function toAbsolute(u) {
 async function fetchProfileOnce(tag) {
   const url = AVATAR_API_BASE + '/api/profile?tag=' + encodeURIComponent(tag);
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), AVATAR_API_TIMEOUT);
+  const timer = setTimeout(function () { ctrl.abort(); }, AVATAR_API_TIMEOUT);
   try {
     const resp = await fetch(url, {
       signal: ctrl.signal,
@@ -145,23 +161,31 @@ async function fetchProfileOnce(tag) {
     const text = await resp.text();
     let json = null;
     try { json = JSON.parse(text); } catch (e) { json = null; }
+
+    /* 404 = 这个人不存在：直接判定找不到，不要重试（重试只会让上游请求翻倍） */
+    if (resp.status === 404) {
+      return { ok: false, notFound: true };
+    }
     if (!resp.ok || !json || json.ok === false) {
       console.log('[avatar] 接口返回异常', resp.status, String(text).slice(0, 120));
-      return null;
+      return { ok: false, notFound: false };
     }
     const avatarProxy = json.avatar_proxy ? toAbsolute(json.avatar_proxy) : '';
     const avatarOrigin = json.avatar ? toAbsolute(json.avatar) : '';
     const avatar = avatarProxy || avatarOrigin;
-    if (!avatar) return null;
+    if (!avatar) return { ok: false, notFound: true };
     return {
-      id: String(json.cashtag || tag).replace(/^\$/, ''),
-      nickname: String(json.display_name || '').trim(),
-      avatar: avatar,
-      avatarFallback: avatarOrigin
+      ok: true,
+      data: {
+        id: String(json.cashtag || tag).replace(/^\$/, ''),
+        nickname: String(json.display_name || '').trim(),
+        avatar: avatar,
+        avatarFallback: avatarOrigin
+      }
     };
   } catch (e) {
     console.log('[avatar] 请求失败', e && e.name === 'AbortError' ? '超时' : (e && e.message));
-    return null;
+    return { ok: false, notFound: false, error: (e && e.message) || 'error' };
   } finally {
     clearTimeout(timer);
   }
@@ -202,13 +226,20 @@ async function fetchAvatarProfile(rawId) {
     return profileInflight.get(key);
   }
 
-  // 4) 真正请求：失败后快速补一次（间隔 150ms）
+  // 3.5) 太短的前缀不打上游（打字过程中的半截词，查了必然不存在）
+  if (tag.length < MIN_TAG_LEN) return null;
+
+  // 4) 真正请求：只有「网络/接口失败」才快速补一次，404 不补
   const task = (async function () {
-    let data = await fetchProfileOnce(tag);
-    if (!data) {
-      await new Promise(function (r) { setTimeout(r, 150); });
-      data = await fetchProfileOnce(tag);
+    const t0 = Date.now();
+    let r = await withUpstreamSlot(function () { return fetchProfileOnce(tag); });
+    if (!r.ok && !r.notFound) {
+      await new Promise(function (x) { setTimeout(x, 150); });
+      r = await withUpstreamSlot(function () { return fetchProfileOnce(tag); });
     }
+    const data = r.ok ? r.data : null;
+    console.log('[avatar] tag=' + tag + ' ' + (data ? '命中' : (r.notFound ? '查无此人' : '失败')) +
+                ' cost=' + (Date.now() - t0) + 'ms');
     const entry = { data: data, time: Date.now(), fail: !data };
     profileCache.set(key, entry);
     // 成功结果落库（不 await，绝不拖慢这次响应）
