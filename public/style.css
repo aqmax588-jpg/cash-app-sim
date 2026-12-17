@@ -800,6 +800,38 @@ input {
   color: #bbb;
 }
 
+/* ---- 123 / ABC 切换键（键盘左下角） ---- */
+.kb-mode {
+  flex: 1.6 1 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+  background: #2c2c2e;
+  letter-spacing: 0.5px;
+}
+
+.kb-mode:active {
+  background: #56565a;
+}
+
+/* ---- 数字 / 符号层：10 列要排得下，字号统一收一点 ---- */
+.kb-layer-num .kb-key {
+  font-size: 22px;
+}
+
+.kb-layer-num .kb-sym {
+  font-size: 20px;
+}
+
+.kb-layer-num .kb-mode,
+.kb-layer-num .kb-space {
+  font-size: 13px;
+}
+
+.kb-layer-num .kb-ok {
+  font-size: 24px;
+}
+
 /* ==================== 提示弹窗 ==================== */
 .alert-mask {
   position: fixed;
